@@ -30,8 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Audit requirements.txt
-        run: pipx run pip-audit -r requirements.txt
+      - name: Audit python/requirements.txt
+        run: pipx run pip-audit -r python/requirements.txt
 
   bandit:
     name: Static analysis (bandit)
@@ -39,4 +39,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Scan Python code
-        run: pipx run bandit -r bot.py
+        run: pipx run bandit -r python/bot.py
+
+  cargo-audit:
+    name: Dependency audit (cargo-audit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v7
+      - name: Audit Cargo.lock
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit

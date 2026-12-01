@@ -1,14 +1,24 @@
 version: 2
 updates:
-  # Python dependencies (requirements.txt)
+  # Python dependencies (python/requirements.txt)
   - package-ecosystem: "pip"
-    directory: "/"
+    directory: "/python"
     schedule:
       interval: "weekly"
 
-  # Base image in the Dockerfile
+  # Rust dependencies (rust/Cargo.toml, rust/Cargo.lock)
+  - package-ecosystem: "cargo"
+    directory: "/rust"
+    schedule:
+      interval: "weekly"
+
+  # Base images in the Dockerfiles
   - package-ecosystem: "docker"
-    directory: "/"
+    directory: "/python"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "docker"
+    directory: "/rust"
     schedule:
       interval: "weekly"
 

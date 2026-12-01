@@ -1,12 +1,30 @@
+# Jedna z dwóch wersji bota uruchamiasz przez profil:
+#   docker compose --profile python up -d --build
+#   docker compose --profile rust   up -d --build
+# Albo na stałe: COMPOSE_PROFILES=rust w pliku .env
+# Obie wersje używają tego samego ./data/config.json i tego samego tokenu,
+# więc uruchamiaj tylko jedną naraz.
+x-bot-env: &bot-env
+  DISCORD_TOKEN: ${DISCORD_TOKEN}
+  CONFIG_PATH: /data/config.json
+  CHECK_INTERVAL_SECONDS: "20"
+  WARNING_COOLDOWN_SECONDS: "600"
+
 services:
-  discord-cleaner-bot:
-    build: .
+  discord-cleaner-bot-python:
+    profiles: ["python"]
+    build: ./python
     container_name: discord-cleaner-bot
     restart: unless-stopped
-    environment:
-      DISCORD_TOKEN: ${DISCORD_TOKEN}
-      CONFIG_PATH: /data/config.json
-      CHECK_INTERVAL_SECONDS: "20"
-      WARNING_COOLDOWN_SECONDS: "600"
+    environment: *bot-env
+    volumes:
+      - ./data:/data
+
+  discord-cleaner-bot-rust:
+    profiles: ["rust"]
+    build: ./rust
+    container_name: discord-cleaner-bot
+    restart: unless-stopped
+    environment: *bot-env
     volumes:
       - ./data:/data

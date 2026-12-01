@@ -1,0 +1,23 @@
+[package]
+name = "discord-cleaner-bot"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Discord bot that automatically cleans old messages from channels"
+publish = false
+
+[dependencies]
+chrono = "0.4.45"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+serenity = { version = "0.12", default-features = false, features = ["builder", "cache", "client", "gateway", "http", "model", "utils", "native_tls_backend"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "fs", "signal", "sync"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "chrono"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[profile.release]
+strip = true
+lto = "thin"
