@@ -1,0 +1,2 @@
+# False positive: public example snowflake from the Discord API docs, in a test comment (since reworded)
+9c5fb0be1ec2d9e6efb344ad4b99abd8486514d5:rust/src/cleanup.rs:discord-client-id:525
