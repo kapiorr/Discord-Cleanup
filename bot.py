@@ -258,6 +258,28 @@ def parse_duration(value: str, lang: str = DEFAULT_LANG) -> int:
     return seconds
 
 
+def _split_message(text: str, limit: int = 2000) -> list[str]:
+    """Dzieli tekst na kawałki do `limit` znaków, łamiąc tylko między liniami
+    (pojedyncza linia dłuższa niż limit jest w ostateczności ucinana)."""
+    parts: list[str] = []
+    current = ""
+    for line in text.split("\n"):
+        while len(line) > limit:
+            if current:
+                parts.append(current)
+                current = ""
+            parts.append(line[:limit])
+            line = line[limit:]
+        extra = 1 if current else 0
+        if len(current) + extra + len(line) > limit:
+            parts.append(current)
+            current = ""
+        current = f"{current}\n{line}" if current else line
+    if current:
+        parts.append(current)
+    return parts
+
+
 def format_duration(seconds: int) -> str:
     days, remainder = divmod(seconds, 86400)
     hours, remainder = divmod(remainder, 3600)
@@ -467,7 +489,7 @@ async def _delete_message_if_exists(channel: discord.abc.Messageable, message_id
 
 @bot.command(name="set")
 @_can_use_cleanup_commands()
-async def set_cmd(ctx: commands.Context, duration: str, count: int, mode: str = ""):
+async def set_cmd(ctx: commands.Context, duration: str, count: str, mode: str = ""):
     """Ustawia czyszczenie kanału: @bot set 5m 10 [new]
     (0 = pomiń to kryterium, 0 0 = wyłącz, dopisz 'new' by pominąć wiadomości sprzed tej komendy)"""
     lang = config_store.get_guild_lang(ctx.guild.id)
@@ -478,6 +500,12 @@ async def set_cmd(ctx: commands.Context, duration: str, count: int, mode: str = 
         seconds = parse_duration(duration, lang)
     except ValueError as exc:
         await ctx.send(str(exc))
+        return
+
+    try:
+        count = int(count)
+    except ValueError:
+        await ctx.send(t(lang, "bad_count_format"))
         return
 
     if count < 0:
@@ -744,49 +772,76 @@ async def show_help(ctx: commands.Context):
         "",
         t(lang, "help_help", mention=mention),
     ]
-    await ctx.reply("\n".join(lines), mention_author=False)
+    # Polska wersja (albo długa nazwa bota) przekracza limit 2000 znaków wiadomości Discorda.
+    parts = _split_message("\n".join(lines))
+    await ctx.reply(parts[0], mention_author=False)
+    for part in parts[1:]:
+        await ctx.send(part)
+
+
+async def _bulk_delete(channel: discord.TextChannel, messages: list[discord.Message]):
+    """Usuwa wiadomości młodsze niż 14 dni paczkami po max 100 (pojedynczą — zwykłym delete)."""
+    for i in range(0, len(messages), 100):
+        chunk = messages[i:i + 100]
+        if len(chunk) == 1:
+            await chunk[0].delete()
+        else:
+            await channel.delete_messages(chunk)
 
 
 async def _cleanup_channel(channel: discord.TextChannel, seconds: int, count: int,
                             only_new_after: datetime | None, protected_message_id: int | None = None):
     now = datetime.now(timezone.utc)
-    fourteen_days_ago = now - timedelta(days=14)
+    # Bulk delete działa tylko dla wiadomości młodszych niż 14 dni i odrzuca CAŁĄ paczkę, jeśli
+    # choć jedna jest starsza — stąd zapas 5 minut. Wiadomości przy samej granicy są kasowane
+    # pojedynczo (albo przy kolejnym przebiegu).
+    bulk_floor = now - timedelta(days=14) + timedelta(minutes=5)
 
     vips = config_store.get_guild_vips(channel.guild.id)
     vip_role_ids = set(vips["roles"])
     vip_user_ids = set(vips["users"])
+    author_roles_cache: dict[int, set[int] | None] = {}
 
-    def _is_protected(message: discord.Message) -> bool:
+    async def _is_protected(message: discord.Message) -> bool:
         if message.id == protected_message_id:
             return True
-        if message.author.id in vip_user_ids:
+        author_id = message.author.id
+        if author_id in vip_user_ids:
             return True
+        if not vip_role_ids or message.webhook_id is not None:
+            return False
+        # Wiadomości z historii często mają autora jako User (bez ról) — wtedy dopytujemy API,
+        # inaczej role VIP działałyby tylko dla użytkowników będących akurat w cache.
         author_roles = getattr(message.author, "roles", None)
-        if author_roles:
-            if {r.id for r in author_roles} & vip_role_ids:
-                return True
-        return False
-
-    # Jeśli włączono tryb "tylko nowe", nic sprzed tego momentu nigdy nie jest ruszane.
-    lower_bound = only_new_after if only_new_after and only_new_after > fourteen_days_ago else fourteen_days_ago
+        if author_roles is not None:
+            return bool({r.id for r in author_roles} & vip_role_ids)
+        if author_id not in author_roles_cache:
+            try:
+                member = await channel.guild.fetch_member(author_id)
+                author_roles_cache[author_id] = {r.id for r in member.roles}
+            except discord.NotFound:
+                author_roles_cache[author_id] = set()  # opuścił serwer — nie ma ról
+            except discord.HTTPException as exc:
+                log.warning("Nie udało się sprawdzić ról użytkownika %s: %s", author_id, exc)
+                author_roles_cache[author_id] = None
+        roles = author_roles_cache[author_id]
+        if roles is None:
+            return True  # nie wiadomo — wolimy zostawić wiadomość
+        return bool(roles & vip_role_ids)
 
     # seconds == 0 -> kryterium czasu wyłączone, kasujemy tylko po liczbie wiadomości.
     if seconds > 0:
         cutoff = now - timedelta(seconds=seconds)
-        # Granica, od której trzeba kasować pojedynczo (bulk delete działa tylko do 14 dni wstecz,
-        # a przy trybie "tylko nowe" nigdy nie schodzimy poniżej only_new_after).
-        individual_boundary = min(cutoff, fourteen_days_ago)
-        if only_new_after:
-            individual_boundary = max(individual_boundary, only_new_after)
 
         try:
-            # 1a. Bulk delete dla wiadomości starszych niż próg, ale młodszych niż 14 dni
-            #     (i, jeśli włączone, młodszych niż only_new_after). Wiadomość ostrzegawcza
-            #     i wiadomości VIP-ów są pomijane.
-            bulk_after = max(fourteen_days_ago, only_new_after) if only_new_after else fourteen_days_ago
+            # 1a. Wiadomości starsze niż próg, ale młodsze niż 14 dni (i, w trybie "tylko nowe",
+            #     nowsze niż only_new_after) — bulk delete, od najstarszych.
+            bulk_after = max(bulk_floor, only_new_after) if only_new_after else bulk_floor
             if cutoff > bulk_after:
-                await channel.purge(before=cutoff, after=bulk_after, limit=500,
-                                     check=lambda m: not _is_protected(m))
+                candidates = [m async for m in channel.history(limit=1000, before=cutoff, after=bulk_after,
+                                                                oldest_first=True)]
+                to_delete = [m for m in candidates if not await _is_protected(m)]
+                await _bulk_delete(channel, to_delete)
         except discord.Forbidden:
             log.warning("Brak uprawnień do czyszczenia kanału %s", channel.id)
             return
@@ -794,15 +849,21 @@ async def _cleanup_channel(channel: discord.TextChannel, seconds: int, count: in
             log.warning("Błąd podczas czyszczenia (czas, bulk) kanału %s: %s", channel.id, exc)
 
         try:
-            # 1b. Wiadomości starsze niż 14 dni (lub bardzo długi próg) — pojedynczo,
-            #     ale nigdy starsze niż only_new_after, jeśli tryb "tylko nowe" jest włączony.
-            #     Wiadomość ostrzegawcza i wiadomości VIP-ów są pomijane.
-            if individual_boundary > lower_bound:
-                async for msg in channel.history(before=individual_boundary, after=lower_bound, limit=200):
-                    if _is_protected(msg):
+            # 1b. Wiadomości starsze niż 14 dni — pojedynczo, od najnowszych z tego zakresu
+            #     (max 200 na przebieg). W trybie "tylko nowe" nigdy nie schodzimy poniżej
+            #     only_new_after.
+            old_before = min(cutoff, bulk_floor)
+            if only_new_after is None or old_before > only_new_after:
+                deleted = 0
+                async for msg in channel.history(limit=500, before=old_before, after=only_new_after,
+                                                  oldest_first=False):
+                    if deleted >= 200:
+                        break
+                    if await _is_protected(msg):
                         continue
                     try:
                         await msg.delete()
+                        deleted += 1
                     except discord.HTTPException:
                         pass
         except discord.Forbidden:
@@ -817,22 +878,19 @@ async def _cleanup_channel(channel: discord.TextChannel, seconds: int, count: in
 
     try:
         # 2. Jeśli wciąż jest za dużo wiadomości, usuń nadmiar od najstarszych.
+        #    Historia jest pobierana od najnowszych (oldest_first=False — przy `after` discord.py
+        #    domyślnie zwracałby od najstarszych i kasowałoby się nie tę stronę).
         #    W trybie "tylko nowe" liczymy tylko wiadomości nowsze niż only_new_after.
-        #    Wiadomość ostrzegawcza i wiadomości VIP-ów nie liczą się do limitu i nigdy nie są kasowane.
-        if only_new_after:
-            history = [msg async for msg in channel.history(limit=count + 100, after=only_new_after)
-                       if not _is_protected(msg)]
-        else:
-            history = [msg async for msg in channel.history(limit=count + 100) if not _is_protected(msg)]
+        #    Wiadomość z regułą i wiadomości VIP-ów nie liczą się do limitu i nigdy nie są kasowane.
+        fetched = [msg async for msg in channel.history(limit=count + 100, after=only_new_after,
+                                                         oldest_first=False)]
+        history = [msg for msg in fetched if not await _is_protected(msg)]
         if len(history) > count:
             excess = history[count:]  # najstarsze wiadomości ponad limit
-            fresh_enough = [m for m in excess if m.created_at > fourteen_days_ago]
-            old_ones = [m for m in excess if m.created_at <= fourteen_days_ago]
+            fresh_enough = [m for m in excess if m.created_at > bulk_floor]
+            old_ones = [m for m in excess if m.created_at <= bulk_floor]
 
-            if len(fresh_enough) == 1:
-                await fresh_enough[0].delete()
-            elif len(fresh_enough) > 1:
-                await channel.delete_messages(fresh_enough)
+            await _bulk_delete(channel, fresh_enough)
 
             for msg in old_ones:
                 try:
