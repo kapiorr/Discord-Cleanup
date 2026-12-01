@@ -522,7 +522,7 @@ mod tests {
         let now = t0();
         let id = time_to_snowflake(now);
         assert_eq!(snowflake_time(id), now);
-        // a real id from the Discord docs: 175928847299117063 -> 2016-04-30 11:18:25.796 UTC
+        // known snowflake from the API docs (2016-04-30 11:18:25.796 UTC)
         assert_eq!(
             snowflake_time(175928847299117063).timestamp_millis(),
             1_462_015_105_796
