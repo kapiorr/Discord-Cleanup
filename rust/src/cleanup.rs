@@ -25,7 +25,7 @@ use tokio::time::MissedTickBehavior;
 use tracing::warn;
 
 use crate::config::{ChannelConfig, ConfigStore, ListKind};
-use crate::net::{self, describe, is_forbidden, is_network_error, is_not_found};
+use crate::net::{self, describe, is_forbidden, is_network_error, is_not_found, is_server_error};
 
 const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
 
@@ -318,6 +318,13 @@ fn judge(result: Result<(), Error>, label: &str, channel: ChannelId) -> Result<F
         Err(e) if is_forbidden(&e) => {
             warn!("Brak uprawnień do czyszczenia kanału {channel}");
             Ok(Flow::Stop)
+        }
+        Err(e) if is_server_error(&e) => {
+            warn!(
+                "Discord chwilowo niedostępny podczas czyszczenia ({label}) kanału {channel}: {} — ponowię w kolejnym przebiegu.",
+                describe(&e)
+            );
+            Ok(Flow::Continue)
         }
         Err(e) => {
             warn!(

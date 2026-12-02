@@ -53,6 +53,11 @@ pub fn is_forbidden(err: &Error) -> bool {
     http_status(err) == Some(403)
 }
 
+/// True when Discord itself failed (5xx) - transient, worth a quiet retry.
+pub fn is_server_error(err: &Error) -> bool {
+    http_status(err).is_some_and(|s| s >= 500)
+}
+
 pub fn is_not_found(err: &Error) -> bool {
     http_status(err) == Some(404)
 }
@@ -62,8 +67,15 @@ pub fn describe(err: &Error) -> String {
     match err {
         Error::Http(HttpError::UnsuccessfulRequest(r)) => {
             let msg = r.error.message.trim();
-            if msg.is_empty() {
-                format!("{}", r.status_code)
+            let status = r.status_code.to_string();
+            // Discord often just echoes the status text ("500: Internal Server Error").
+            if msg.is_empty()
+                || msg
+                    .trim_start_matches(|c: char| c.is_ascii_digit() || c == ':')
+                    .trim()
+                    == r.status_code.canonical_reason().unwrap_or("")
+            {
+                status
             } else {
                 format!("{}: {}", r.status_code, msg)
             }
