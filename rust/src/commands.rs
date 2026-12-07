@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use chrono::{Duration as ChronoDuration, Utc};
 use serenity::all::Permissions;
 use serenity::builder::{CreateAllowedMentions, CreateMessage};
 use serenity::client::Context;
 use serenity::model::channel::Message;
 use serenity::model::id::{ChannelId, GuildId, RoleId, UserId};
+use time::{Duration as TimeDuration, OffsetDateTime};
 use tracing::{debug, warn};
 
 use crate::cleanup::delete_message_if_exists;
@@ -375,7 +375,7 @@ async fn cmd_set(
         return Ok(());
     }
 
-    let only_new_after = only_new.then(Utc::now);
+    let only_new_after = only_new.then(OffsetDateTime::now_utc);
     store.set_channel(channel_id.get(), seconds, count, only_new_after);
 
     // 1. The rule message - stays permanently as a reminder of the settings.
@@ -403,7 +403,8 @@ async fn cmd_set(
 
     // 2. The warning - disappears when the cooldown is over.
     let minutes = (state.warning_cooldown_secs / 60).max(1);
-    let activate_at = Utc::now() + ChronoDuration::seconds(state.warning_cooldown_secs);
+    let activate_at =
+        OffsetDateTime::now_utc() + TimeDuration::seconds(state.warning_cooldown_secs);
     let mention = bot_mention(ctx, c.guild_id).await;
     let mut warning_text = t(
         &lang,
@@ -494,11 +495,11 @@ async fn cmd_status(ctx: &Context, msg: &Message, state: &State) -> serenity::Re
         text.push(' ');
         text.push_str(&t(&lang, "status_only_new", &[]));
     }
-    if let Some(at) = cfg.activate_at.filter(|at| Utc::now() < *at) {
+    if let Some(at) = cfg.activate_at.filter(|at| OffsetDateTime::now_utc() < *at) {
         text.push_str(&t(
             &lang,
             "status_cooldown",
-            &[("timestamp", &at.timestamp())],
+            &[("timestamp", &at.unix_timestamp())],
         ));
     }
     reply(ctx, msg, text).await?;

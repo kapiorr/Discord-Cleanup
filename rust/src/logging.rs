@@ -22,7 +22,13 @@ struct UtcTime;
 
 impl FormatTime for UtcTime {
     fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
-        write!(w, "{}", chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"))
+        let now = time::OffsetDateTime::now_utc();
+        let text = now
+            .format(time::macros::format_description!(
+                "[year]-[month]-[day] [hour]:[minute]:[second]"
+            ))
+            .map_err(|_| fmt::Error)?;
+        w.write_str(&text)
     }
 }
 

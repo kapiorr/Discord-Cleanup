@@ -7,37 +7,54 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use crate::i18n::DEFAULT_LANG;
 
 mod iso {
     //! Timestamps as ISO 8601 with a `+00:00` offset, exactly like Python's `isoformat()`.
-    use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
     use serde::{Deserialize, Deserializer, Serializer};
+    use time::format_description::well_known::Rfc3339;
+    use time::macros::format_description;
+    use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
     pub fn serialize<S: Serializer>(
-        value: &Option<DateTime<Utc>>,
+        value: &Option<OffsetDateTime>,
         s: S,
     ) -> Result<S::Ok, S::Error> {
         match value {
-            Some(dt) => s.serialize_str(&dt.to_rfc3339_opts(SecondsFormat::Micros, false)),
+            Some(dt) => {
+                let text = dt
+                    .to_offset(UtcOffset::UTC)
+                    .format(format_description!(
+                        "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]+00:00"
+                    ))
+                    .map_err(serde::ser::Error::custom)?;
+                s.serialize_str(&text)
+            }
             None => s.serialize_none(),
         }
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<DateTime<Utc>>, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<OffsetDateTime>, D::Error> {
         let Some(raw) = Option::<String>::deserialize(d)? else {
             return Ok(None);
         };
-        if let Ok(dt) = DateTime::parse_from_rfc3339(&raw) {
-            return Ok(Some(dt.with_timezone(&Utc)));
+        if let Ok(dt) = OffsetDateTime::parse(&raw, &Rfc3339) {
+            return Ok(Some(dt.to_offset(UtcOffset::UTC)));
         }
         // Naive timestamps (no offset) were never written by the bot, but treat them as UTC.
-        NaiveDateTime::parse_from_str(&raw, "%Y-%m-%dT%H:%M:%S%.f")
-            .map(|n| Some(n.and_utc()))
-            .map_err(serde::de::Error::custom)
+        PrimitiveDateTime::parse(
+            &raw,
+            format_description!(
+                "[year]-[month]-[day]T[hour]:[minute]:[second][optional [.[subsecond]]]"
+            ),
+        )
+        .map(|n| Some(n.assume_utc()))
+        .map_err(serde::de::Error::custom)
     }
 }
 
@@ -50,9 +67,9 @@ pub struct ChannelConfig {
     #[serde(default)]
     pub warning_message_id: Option<u64>,
     #[serde(default, with = "iso")]
-    pub activate_at: Option<DateTime<Utc>>,
+    pub activate_at: Option<OffsetDateTime>,
     #[serde(default, with = "iso")]
-    pub only_new_after: Option<DateTime<Utc>>,
+    pub only_new_after: Option<OffsetDateTime>,
 }
 
 /// Roles and users in a per-guild list (commands access / cleanup exemption).
@@ -150,7 +167,7 @@ impl ConfigStore {
         channel_id: u64,
         seconds: i64,
         count: i64,
-        only_new_after: Option<DateTime<Utc>>,
+        only_new_after: Option<OffsetDateTime>,
     ) {
         self.data().channels.insert(
             channel_id.to_string(),
@@ -171,7 +188,7 @@ impl ConfigStore {
         }
     }
 
-    pub fn set_warning(&self, channel_id: u64, message_id: u64, activate_at: DateTime<Utc>) {
+    pub fn set_warning(&self, channel_id: u64, message_id: u64, activate_at: OffsetDateTime) {
         if let Some(cfg) = self.data().channels.get_mut(&channel_id.to_string()) {
             cfg.warning_message_id = Some(message_id);
             cfg.activate_at = Some(activate_at);
@@ -268,7 +285,6 @@ fn parse_data(text: &str) -> Result<Data, serde_json::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     /// A file in exactly the shape the Python bot writes.
     const PYTHON_CONFIG: &str = r#"{
@@ -303,13 +319,13 @@ mod tests {
         assert_eq!(
             ch.activate_at,
             Some(
-                Utc.with_ymd_and_hms(2026, 11, 3, 3, 36, 37).unwrap()
-                    + chrono::Duration::microseconds(599123)
+                time::macros::datetime!(2026-11-03 03:36:37 UTC)
+                    + time::Duration::microseconds(599123)
             )
         );
         assert_eq!(
             ch.only_new_after,
-            Some(Utc.with_ymd_and_hms(2026, 11, 3, 3, 26, 37).unwrap())
+            Some(time::macros::datetime!(2026-11-03 03:26:37 UTC))
         );
         assert_eq!(store.get_channel(111).unwrap().warning_message_id, Some(5));
         assert_eq!(
@@ -347,7 +363,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested").join("config.json");
         let store = ConfigStore::load(&path).unwrap();
-        let when = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
+        let when = time::macros::datetime!(2026-12-01 12:00:00 UTC);
 
         store.set_channel(10, 3600, 20, Some(when));
         store.set_pinned_message(10, 77);
@@ -373,7 +389,7 @@ mod tests {
     fn warning_and_channel_mutations() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::load(dir.path().join("c.json")).unwrap();
-        let when = Utc::now();
+        let when = OffsetDateTime::now_utc();
         store.set_channel(1, 60, 0, None);
         store.set_warning(1, 9, when);
         store.clear_warning(1);
@@ -404,5 +420,38 @@ mod tests {
         let path = dir.path().join("config.json");
         std::fs::write(&path, "{ not json").unwrap();
         assert!(ConfigStore::load(&path).is_err());
+    }
+
+    #[derive(Serialize, Deserialize, PartialEq, Debug)]
+    struct Stamp(#[serde(with = "super::iso")] Option<OffsetDateTime>);
+
+    #[test]
+    fn timestamps_use_python_isoformat() {
+        let at =
+            time::macros::datetime!(2026-11-03 03:36:37 UTC) + time::Duration::microseconds(599123);
+        let json = serde_json::to_string(&Stamp(Some(at))).unwrap();
+        assert_eq!(json, r#""2026-11-03T03:36:37.599123+00:00""#);
+        assert_eq!(
+            serde_json::from_str::<Stamp>(&json).unwrap(),
+            Stamp(Some(at))
+        );
+        // whole seconds still carry the microsecond part, like the previous implementation
+        let whole = time::macros::datetime!(2026-12-01 12:00:00 UTC);
+        assert_eq!(
+            serde_json::to_string(&Stamp(Some(whole))).unwrap(),
+            r#""2026-12-01T12:00:00.000000+00:00""#
+        );
+        // Python omits zero microseconds, "Z" and naive timestamps must be read as UTC too
+        for raw in [
+            "2026-12-01T12:00:00+00:00",
+            "2026-12-01T12:00:00Z",
+            "2026-12-01T12:00:00",
+        ] {
+            let parsed: Stamp = serde_json::from_str(&format!("\"{raw}\"")).unwrap();
+            assert_eq!(parsed, Stamp(Some(whole)), "{raw}");
+        }
+        let plus2: Stamp = serde_json::from_str(r#""2026-12-01T14:00:00+02:00""#).unwrap();
+        assert_eq!(plus2, Stamp(Some(whole)));
+        assert_eq!(serde_json::from_str::<Stamp>("null").unwrap(), Stamp(None));
     }
 }

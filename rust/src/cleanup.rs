@@ -14,13 +14,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use serenity::Error;
 use serenity::builder::GetMessages;
 use serenity::cache::Cache;
 use serenity::http::Http;
 use serenity::model::channel::Message;
 use serenity::model::id::{ChannelId, GuildId, MessageId};
+use time::{Duration as TimeDuration, OffsetDateTime};
 use tokio::time::MissedTickBehavior;
 use tracing::warn;
 
@@ -43,23 +43,20 @@ const MAX_DELETES_OLD: usize = 200;
 // Snowflake / time helpers
 // ---------------------------------------------------------------------------------------
 
-pub fn snowflake_time(id: u64) -> DateTime<Utc> {
-    let ms = (id >> 22) as i64 + DISCORD_EPOCH_MS;
-    Utc.timestamp_millis_opt(ms)
-        .single()
-        .unwrap_or(DateTime::UNIX_EPOCH)
+pub fn snowflake_time(id: u64) -> OffsetDateTime {
+    let ms = (id >> 22) as i128 + DISCORD_EPOCH_MS as i128;
+    OffsetDateTime::from_unix_timestamp_nanos(ms * 1_000_000).unwrap_or(OffsetDateTime::UNIX_EPOCH)
 }
 
 /// The smallest snowflake created at `dt` (never 0, which Discord ids can't be).
-pub fn time_to_snowflake(dt: DateTime<Utc>) -> u64 {
-    let ms = (dt.timestamp_millis() - DISCORD_EPOCH_MS).max(0) as u64;
+pub fn time_to_snowflake(dt: OffsetDateTime) -> u64 {
+    let ms = (dt.unix_timestamp_nanos() / 1_000_000 - DISCORD_EPOCH_MS as i128).max(0) as u64;
     (ms << 22).max(1)
 }
 
 /// Messages newer than this can safely go through bulk delete.
-fn bulk_floor(now: DateTime<Utc>) -> DateTime<Utc> {
-    now - ChronoDuration::days(BULK_MAX_AGE_DAYS)
-        + ChronoDuration::minutes(BULK_SAFETY_MARGIN_MINUTES)
+fn bulk_floor(now: OffsetDateTime) -> OffsetDateTime {
+    now - TimeDuration::days(BULK_MAX_AGE_DAYS) + TimeDuration::minutes(BULK_SAFETY_MARGIN_MINUTES)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -69,8 +66,8 @@ fn bulk_floor(now: DateTime<Utc>) -> DateTime<Utc> {
 /// A range of message times: `after < t < before` (`after: None` means "no lower bound").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window {
-    pub after: Option<DateTime<Utc>>,
-    pub before: DateTime<Utc>,
+    pub after: Option<OffsetDateTime>,
+    pub before: OffsetDateTime,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -83,11 +80,11 @@ pub struct TimePlan {
 
 /// Which time ranges a "delete everything older than `seconds`" rule covers right now.
 pub fn plan_time(
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     seconds: i64,
-    only_new_after: Option<DateTime<Utc>>,
+    only_new_after: Option<OffsetDateTime>,
 ) -> TimePlan {
-    let cutoff = now - ChronoDuration::seconds(seconds);
+    let cutoff = now - TimeDuration::seconds(seconds);
     let floor = bulk_floor(now);
 
     let bulk_after = match only_new_after {
@@ -119,7 +116,7 @@ pub fn plan_time(
 pub fn split_excess(
     newest_first: &[u64],
     count: usize,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> (Vec<u64>, Vec<u64>) {
     let floor = bulk_floor(now);
     let excess = newest_first.get(count..).unwrap_or(&[]);
@@ -381,8 +378,8 @@ async fn count_step(
     http: &Arc<Http>,
     channel: ChannelId,
     count: usize,
-    only_new_after: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    only_new_after: Option<OffsetDateTime>,
+    now: OffsetDateTime,
     prot: &mut Protection,
 ) -> Result<(), Error> {
     let min_id = only_new_after.map(time_to_snowflake);
@@ -408,7 +405,7 @@ pub async fn cleanup_channel(
     guild_id: GuildId,
     channel: ChannelId,
     cfg: &ChannelConfig,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), Error> {
     let mut prot = Protection::new(store, guild_id, cfg.pinned_message_id);
 
@@ -464,7 +461,7 @@ async fn process_channel(
     guild_id: GuildId,
     channel_id: u64,
     cfg: &ChannelConfig,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), Error> {
     let channel = ChannelId::new(channel_id);
 
@@ -482,7 +479,7 @@ async fn process_channel(
 
 /// One pass over every configured channel.
 pub async fn run_pass(http: &Arc<Http>, cache: &Cache, store: &ConfigStore, interval_secs: u64) {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     for (channel_id, cfg) in store.all_channels() {
         let Some(guild_id) = guild_of_channel(cache, channel_id) else {
             continue; // not (yet) visible to the bot
@@ -520,8 +517,8 @@ pub async fn run_loop(
 mod tests {
     use super::*;
 
-    fn t0() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap()
+    fn t0() -> OffsetDateTime {
+        time::macros::datetime!(2026-12-01 12:00:00 UTC)
     }
 
     #[test]
@@ -531,10 +528,10 @@ mod tests {
         assert_eq!(snowflake_time(id), now);
         // known snowflake from the API docs (2016-04-30 11:18:25.796 UTC)
         assert_eq!(
-            snowflake_time(175928847299117063).timestamp_millis(),
+            snowflake_time(175928847299117063).unix_timestamp_nanos() / 1_000_000,
             1_462_015_105_796
         );
-        assert!(time_to_snowflake(DateTime::UNIX_EPOCH) >= 1);
+        assert!(time_to_snowflake(OffsetDateTime::UNIX_EPOCH) >= 1);
     }
 
     #[test]
@@ -547,7 +544,7 @@ mod tests {
             plan.bulk,
             Some(Window {
                 after: Some(floor),
-                before: now - ChronoDuration::hours(24)
+                before: now - TimeDuration::hours(24)
             })
         );
         assert_eq!(
@@ -569,7 +566,7 @@ mod tests {
             plan.old,
             Some(Window {
                 after: None,
-                before: now - ChronoDuration::days(30)
+                before: now - TimeDuration::days(30)
             })
         );
     }
@@ -577,14 +574,14 @@ mod tests {
     #[test]
     fn new_mode_never_goes_below_the_command_time() {
         let now = t0();
-        let started = now - ChronoDuration::hours(3);
+        let started = now - TimeDuration::hours(3);
         // 1h rule, "new" since 3h ago: only the 2h-wide window between them (all younger than 14d)
         let plan = plan_time(now, 3_600, Some(started));
         assert_eq!(
             plan.bulk,
             Some(Window {
                 after: Some(started),
-                before: now - ChronoDuration::hours(1)
+                before: now - TimeDuration::hours(1)
             })
         );
         assert_eq!(plan.old, None);
@@ -602,7 +599,7 @@ mod tests {
     #[test]
     fn new_mode_with_an_old_command_time_still_reaches_old_messages() {
         let now = t0();
-        let started = now - ChronoDuration::days(40);
+        let started = now - TimeDuration::days(40);
         let plan = plan_time(now, 86_400, Some(started));
         let floor = bulk_floor(now);
         assert_eq!(plan.bulk.unwrap().after, Some(floor));
@@ -616,7 +613,7 @@ mod tests {
         );
     }
 
-    fn id_at(dt: DateTime<Utc>) -> u64 {
+    fn id_at(dt: OffsetDateTime) -> u64 {
         time_to_snowflake(dt)
     }
 
@@ -626,12 +623,8 @@ mod tests {
         // newest first: 5 young messages, then 2 older than 14 days
         let ids: Vec<u64> = [1, 2, 3, 4, 5]
             .iter()
-            .map(|h| id_at(now - ChronoDuration::hours(*h)))
-            .chain(
-                [20, 30]
-                    .iter()
-                    .map(|d| id_at(now - ChronoDuration::days(*d))),
-            )
+            .map(|h| id_at(now - TimeDuration::hours(*h)))
+            .chain([20, 30].iter().map(|d| id_at(now - TimeDuration::days(*d))))
             .collect();
         let (fresh, old) = split_excess(&ids, 3, now);
         assert_eq!(fresh, vec![ids[3], ids[4]]);
@@ -644,7 +637,7 @@ mod tests {
     #[test]
     fn messages_near_the_14_day_edge_count_as_old() {
         let now = t0();
-        let almost = id_at(now - ChronoDuration::days(14) + ChronoDuration::minutes(2));
+        let almost = id_at(now - TimeDuration::days(14) + TimeDuration::minutes(2));
         let (fresh, old) = split_excess(&[almost], 0, now);
         assert!(fresh.is_empty());
         assert_eq!(old, vec![almost]);
