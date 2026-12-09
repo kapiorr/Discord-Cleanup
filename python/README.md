@@ -122,11 +122,13 @@ The bot works across multiple servers at once — just invite it to another serv
 | `CONFIG_PATH` | `/data/config.json` | Path to the configuration file |
 | `CHECK_INTERVAL_SECONDS` | `20` | How often (in seconds) the bot checks channels and cleans messages |
 | `WARNING_COOLDOWN_SECONDS` | `600` (10 minutes) | How many seconds the bot waits after `set` before actually deleting messages (giving time to `unset`) |
+| `HEALTH_FILE` | `/tmp/healthy` | Heartbeat file used by the Docker healthcheck |
 
 ---
 
 ## 8. Troubleshooting
 
+- **Container shows `unhealthy`** → the cleanup loop has not completed a pass without network errors for about `3 × CHECK_INTERVAL_SECONDS + 30` s (90 s by default). Check `docker compose --profile python logs` for connection/DNS problems. The healthcheck (`python bot.py --healthcheck`) only reports status; Docker does not restart the container because of it.
 - **Bot is online but doesn't respond to commands** → check that **MESSAGE CONTENT INTENT** is enabled in the Developer Portal (step 1).
 - **Bot isn't deleting messages** → check that the bot's role has the **Manage Messages** permission on that channel (step 2).
 - **`discord.Forbidden` in the logs** → missing permissions on a specific channel — add the bot's role in that channel's permission settings.
@@ -259,11 +261,13 @@ Bot obsługuje wiele serwerów jednocześnie — wystarczy zaprosić go na kolej
 | `CONFIG_PATH` | `/data/config.json` | Ścieżka pliku z konfiguracją |
 | `CHECK_INTERVAL_SECONDS` | `20` | Co ile sekund bot sprawdza kanały i czyści wiadomości |
 | `WARNING_COOLDOWN_SECONDS` | `600` (10 minut) | Ile sekund bot czeka po `set`, zanim zacznie faktycznie kasować wiadomości (dając czas na `unset`) |
+| `HEALTH_FILE` | `/tmp/healthy` | Plik heartbeat używany przez healthcheck Dockera |
 
 ---
 
 ## 8. Rozwiązywanie problemów
 
+- **Kontener ma status `unhealthy`** → pętla czyszcząca od około `3 × CHECK_INTERVAL_SECONDS + 30` s (domyślnie 90 s) nie zakończyła przebiegu bez błędów sieciowych. Sprawdź `docker compose --profile python logs` pod kątem problemów z połączeniem/DNS. Healthcheck (`python bot.py --healthcheck`) tylko raportuje stan; Docker sam nie restartuje przez niego kontenera.
 - **Bot jest online, ale nie reaguje na komendy** → sprawdź, czy w Developer Portal jest włączony **MESSAGE CONTENT INTENT** (krok 1).
 - **Bot nie usuwa wiadomości** → sprawdź, czy rola bota ma uprawnienie **Manage Messages** na danym kanale (krok 2).
 - **`discord.Forbidden` w logach** → brak uprawnień na konkretnym kanale — dodaj rolę bota w ustawieniach uprawnień kanału.

@@ -477,8 +477,14 @@ async fn process_channel(
     cleanup_channel(http, store, guild_id, channel, cfg, now).await
 }
 
-/// One pass over every configured channel.
-pub async fn run_pass(http: &Arc<Http>, cache: &Cache, store: &ConfigStore, interval_secs: u64) {
+/// One pass over every configured channel. Returns `false` if Discord could not be reached.
+pub async fn run_pass(
+    http: &Arc<Http>,
+    cache: &Cache,
+    store: &ConfigStore,
+    interval_secs: u64,
+) -> bool {
+    let mut reachable = true;
     let now = OffsetDateTime::now_utc();
     for (channel_id, cfg) in store.all_channels() {
         let Some(guild_id) = guild_of_channel(cache, channel_id) else {
@@ -489,13 +495,17 @@ pub async fn run_pass(http: &Arc<Http>, cache: &Cache, store: &ConfigStore, inte
         }
         match process_channel(http, store, guild_id, channel_id, &cfg, now).await {
             Ok(()) => net::mark_up(),
-            Err(e) if is_network_error(&e) => net::mark_down(&describe(&e), interval_secs),
+            Err(e) if is_network_error(&e) => {
+                reachable = false;
+                net::mark_down(&describe(&e), interval_secs);
+            }
             Err(e) => warn!(
                 "Błąd podczas czyszczenia kanału {channel_id}: {}",
                 describe(&e)
             ),
         }
     }
+    reachable
 }
 
 /// Runs forever, one pass every `interval_secs`.
@@ -505,11 +515,14 @@ pub async fn run_loop(
     store: Arc<ConfigStore>,
     interval_secs: u64,
 ) {
+    let health_file = crate::health::path();
     let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs.max(1)));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        run_pass(&http, &cache, &store, interval_secs).await;
+        if run_pass(&http, &cache, &store, interval_secs).await {
+            crate::health::beat(&health_file);
+        }
     }
 }
 

@@ -2,6 +2,9 @@ import asyncio
 import json
 import os
 import re
+import sys
+import tempfile
+import time
 import logging
 import typing
 from datetime import datetime, timedelta, timezone
@@ -16,6 +19,7 @@ log = logging.getLogger("cleaner-bot")
 TOKEN = os.environ.get("DISCORD_TOKEN")
 CONFIG_PATH = os.environ.get("CONFIG_PATH", "/data/config.json")
 CHECK_INTERVAL = int(os.environ.get("CHECK_INTERVAL_SECONDS", "20"))
+HEALTH_FILE = os.environ.get("HEALTH_FILE") or os.path.join(tempfile.gettempdir(), "healthy")
 WARNING_COOLDOWN_SECONDS = int(os.environ.get("WARNING_COOLDOWN_SECONDS", "600"))  # 10 minut
 
 DURATION_RE = re.compile(r"^(\d+)(mo|[smhdw])$", re.IGNORECASE)
@@ -903,9 +907,33 @@ async def _cleanup_channel(channel: discord.TextChannel, seconds: int, count: in
         log.warning("Błąd podczas czyszczenia (liczba) kanału %s: %s", channel.id, exc)
 
 
+def _heartbeat():
+    """Odświeża plik, który sprawdza HEALTHCHECK z Dockera (błędy zapisu są ignorowane)."""
+    try:
+        with open(HEALTH_FILE, "w") as fh:
+            fh.write(str(int(time.time())))
+    except OSError:
+        pass
+
+
+def _healthcheck() -> int:
+    """`python bot.py --healthcheck`: 0, dopóki pętla czyszcząca regularnie się zgłasza."""
+    max_age = CHECK_INTERVAL * 3 + 30
+    try:
+        age = time.time() - os.path.getmtime(HEALTH_FILE)
+    except OSError as exc:
+        print(f"unhealthy: brak heartbeatu ({HEALTH_FILE}): {exc}", file=sys.stderr)
+        return 1
+    if age > max_age:
+        print(f"unhealthy: ostatni udany przebieg {int(age)}s temu (limit {max_age}s)", file=sys.stderr)
+        return 1
+    return 0
+
+
 @tasks.loop(seconds=CHECK_INTERVAL)
 async def cleanup_loop():
     now = datetime.now(timezone.utc)
+    reachable = True
     for channel_id, cfg in config_store.all_channels().items():
         channel = bot.get_channel(int(channel_id))
         if channel is None:
@@ -936,9 +964,13 @@ async def cleanup_loop():
             # Chwilowy brak internetu/DNS — nie logujemy pełnego tracebacku, tylko krótkie
             # ostrzeżenie (raz), i próbujemy ponownie przy kolejnym przebiegu pętli.
             _mark_network_down(exc)
+            reachable = False
             continue
         else:
             _mark_network_up()
+
+    if reachable:
+        _heartbeat()
 
 
 @cleanup_loop.before_loop
@@ -947,6 +979,8 @@ async def before_cleanup_loop():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--healthcheck":
+        raise SystemExit(_healthcheck())
     if not TOKEN:
         raise SystemExit("Brak zmiennej środowiskowej DISCORD_TOKEN")
     bot.run(TOKEN, log_handler=None)

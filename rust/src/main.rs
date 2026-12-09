@@ -63,8 +63,24 @@ fn env_u64(name: &str, default: u64) -> u64 {
     }
 }
 
+/// `discord-cleaner-bot --healthcheck`: exit 0 while the cleanup loop keeps reporting in.
+fn healthcheck() -> ! {
+    let max_age =
+        discord_cleaner_bot::health::max_age(env_u64("CHECK_INTERVAL_SECONDS", 20).max(1));
+    match discord_cleaner_bot::health::check(&discord_cleaner_bot::health::path(), max_age) {
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            eprintln!("unhealthy: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
+        healthcheck();
+    }
     tracing_subscriber::registry()
         .with(logging::filter())
         .with(logging::fmt_layer())
